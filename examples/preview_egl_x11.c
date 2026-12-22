@@ -11,7 +11,7 @@
  * mode under the Config tab.
  */
 
-#define _POSIX_C_SOURCE 199309L
+#define _XOPEN_SOURCE 700
 
 #include "graft/graft.h"
 
@@ -21,47 +21,133 @@
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 
+#include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
-static uint8_t* read_font_file(const char* path, size_t* out_size)
+#define GF_PREVIEW_MAX_FONT_BYTES (32L * 1024L * 1024L)
+
+static bool has_ttf_extension(const char* path)
 {
-  FILE* f = fopen(path, "rb");
-  if (!f) {
+  size_t len = strlen(path);
+  if (len < 4) {
+    return false;
+  }
+  const char* ext = path + (len - 4);
+  return ext[0] == '.' && (ext[1] == 't' || ext[1] == 'T') && (ext[2] == 't' || ext[2] == 'T')
+      && (ext[3] == 'f' || ext[3] == 'F');
+}
+
+static bool path_within_dir(const char* resolved, const char* dir)
+{
+  if (!dir || dir[0] != '/') {
+    return false;
+  }
+  size_t len = strlen(dir);
+  while (len > 1 && dir[len - 1] == '/') {
+    len--;
+  }
+  if (len == 1) {
+    return false; /* never allow filesystem root */
+  }
+  return strncmp(resolved, dir, len) == 0 && resolved[len] == '/';
+}
+
+static bool is_allowed_font_path(const char* resolved)
+{
+  if (path_within_dir(resolved, "/usr/share/fonts") || path_within_dir(resolved, "/usr/local/share/fonts")) {
+    return true;
+  }
+  const char* home = getenv("HOME");
+  if (home && home[0] == '/') {
+    char home_real[PATH_MAX];
+    if (realpath(home, home_real) && path_within_dir(resolved, home_real)) {
+      return true;
+    }
+  }
+  char cwd[PATH_MAX];
+  if (getcwd(cwd, sizeof(cwd)) && path_within_dir(resolved, cwd)) {
+    return true;
+  }
+  return false;
+}
+
+static uint8_t* read_font_file(const char* path, size_t* out_size, bool validate_cli_path)
+{
+  if (!path || path[0] == '\0' || !has_ttf_extension(path)) {
     return NULL;
   }
-  fseek(f, 0, SEEK_END);
-  long sz = ftell(f);
-  fseek(f, 0, SEEK_SET);
-  if (sz <= 0) {
-    fclose(f);
+  if (validate_cli_path && strstr(path, "..") != NULL) {
     return NULL;
   }
-  uint8_t* data = (uint8_t*) malloc((size_t) sz);
+
+  char resolved[PATH_MAX];
+  if (!realpath(path, resolved)) {
+    return NULL;
+  }
+  if (!has_ttf_extension(resolved)) {
+    return NULL;
+  }
+  if (validate_cli_path && !is_allowed_font_path(resolved)) {
+    return NULL;
+  }
+
+  int fd = open(resolved, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) {
+    return NULL;
+  }
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 12 || st.st_size > GF_PREVIEW_MAX_FONT_BYTES) {
+    close(fd);
+    return NULL;
+  }
+
+  size_t   sz   = (size_t) st.st_size;
+  uint8_t* data = (uint8_t*) malloc(sz);
   if (!data) {
-    fclose(f);
+    close(fd);
     return NULL;
   }
-  size_t got = fread(data, 1, (size_t) sz, f);
-  fclose(f);
-  if (got != (size_t) sz) {
-    free(data);
-    return NULL;
+  size_t total = 0;
+  while (total < sz) {
+    ssize_t n = read(fd, data + total, sz - total);
+    if (n <= 0) {
+      free(data);
+      close(fd);
+      return NULL;
+    }
+    total += (size_t) n;
   }
-  *out_size = (size_t) sz;
+  close(fd);
+  *out_size = sz;
   return data;
 }
 
 int main(int argc, char** argv)
 {
-  const char* font_path = (argc > 1) ? argv[1] : "/usr/share/fonts/noto/NotoSans-Regular.ttf";
-  size_t      font_sz   = 0;
-  uint8_t*    font_data = read_font_file(font_path, &font_sz);
+  size_t   font_sz   = 0;
+  uint8_t* font_data = NULL;
+  if (argc > 1) {
+    font_data = read_font_file(argv[1], &font_sz, true);
+    if (!font_data) {
+      fprintf(stderr, "Rejected or unreadable font path (must be a .ttf under fonts dir, $HOME, or cwd).\n");
+      return 1;
+    }
+  }
   if (!font_data) {
-    font_data = read_font_file("/usr/share/fonts/TTF/DejaVuSans.ttf", &font_sz);
+    const char* defaults[] = {
+      "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+      "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", NULL
+    };
+    for (int i = 0; defaults[i] && !font_data; ++i) {
+      font_data = read_font_file(defaults[i], &font_sz, false);
+    }
   }
   if (!font_data) {
     fprintf(stderr, "Failed to load a .ttf font (pass path as argv[1]).\n");

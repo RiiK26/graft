@@ -1,0 +1,124 @@
+# ci.yml — continuous integration for graft (ASan/UBSan tests, Clang SO, Android NDK matrix).
+#
+# Usage:
+#   Runs automatically on pushes and pull requests to main.
+#   Jobs:
+#     1. host-sanitizers    GCC Debug build with ASan + UBSan + ctest (uses DejaVuSans).
+#     2. host-shared-clang  Clang Release libgraft.so build checking size and exported symbols.
+#     3. android-ndk        Cross-compiles libgraft.so for arm64-v8a, armeabi-v7a (GLES3 & GLES2),
+#                           x86, and x86_64 using the runner's pre-installed Android NDK.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  host-sanitizers:
+    name: Host ASan + UBSan + Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config libx11-dev libegl1-dev libgles2-mesa-dev fonts-dejavu-core
+
+      - name: Configure and build (ASan + UBSan)
+        run: |
+          cmake -B build-asan -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DGRAFT_BUILD_TESTS=ON \
+            -DGRAFT_BUILD_PREVIEW=ON
+          cmake --build build-asan
+
+      - name: Run unit tests
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build-asan --output-on-failure -V
+
+  host-shared-clang:
+    name: Host Shared Library (Clang)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang ninja-build pkg-config libgles2-mesa-dev
+
+      - name: Configure and build libgraft.so
+        env:
+          CC: clang
+        run: |
+          cmake -B build-clang -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGRAFT_SHARED=ON \
+            -DGRAFT_BUILD_TESTS=OFF \
+            -DGRAFT_BUILD_PREVIEW=OFF
+          cmake --build build-clang
+
+      - name: Inspect size and exported symbols
+        run: |
+          ls -lh build-clang/libgraft.so
+          size build-clang/libgraft.so
+          nm -D --defined-only build-clang/libgraft.so | wc -l
+
+  android-ndk:
+    name: Android NDK (${{ matrix.abi }}, ${{ matrix.gles }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            gles: gles3
+            gles2_flag: "OFF"
+          - abi: armeabi-v7a
+            gles: gles3
+            gles2_flag: "OFF"
+          - abi: armeabi-v7a
+            gles: gles2
+            gles2_flag: "ON"
+          - abi: x86
+            gles: gles3
+            gles2_flag: "OFF"
+          - abi: x86_64
+            gles: gles3
+            gles2_flag: "OFF"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
+
+      - name: Configure and build libgraft.so
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            echo "Android NDK not found on runner" >&2
+            exit 1
+          fi
+          cmake -B "build-android-${{ matrix.abi }}-${{ matrix.gles }}" -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="${{ matrix.abi }}" \
+            -DANDROID_PLATFORM=android-21 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGRAFT_SHARED=ON \
+            -DGRAFT_GLES2="${{ matrix.gles2_flag }}" \
+            -DGRAFT_BUILD_TESTS=OFF \
+            -DGRAFT_BUILD_PREVIEW=OFF
+          cmake --build "build-android-${{ matrix.abi }}-${{ matrix.gles }}"
+          ls -lh "build-android-${{ matrix.abi }}-${{ matrix.gles }}/libgraft.so"

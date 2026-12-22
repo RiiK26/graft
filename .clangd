@@ -1,0 +1,39 @@
+# .clangd — project configuration for clangd LSP in graft.
+#
+# Usage:
+#   cmake -B build -G Ninja   (generates build/compile_commands.json automatically)
+#   Restart your editor's clangd server if diagnostics stay stale.
+#
+# Uses build/compile_commands.json for exact C99 flags, include paths, and warnings,
+# while providing fallback flags for standalone headers.
+
+CompileFlags:
+  CompilationDatabase: build
+  Add:
+    - -std=c99
+    - -Iinclude
+    - -Isrc/core
+    - -Wall
+    - -Wextra
+    - -Wpedantic
+    - -Wshadow
+    - -Wconversion
+    - -Wstrict-prototypes
+    - -Wmissing-prototypes
+
+Diagnostics:
+  UnusedIncludes: None
+
+---
+If:
+  PathMatch: tests/.*\.[ch]$
+CompileFlags:
+  Add:
+    - -Itests
+
+---
+If:
+  PathMatch: .*\.h$
+CompileFlags:
+  Add:
+    - -xc-header

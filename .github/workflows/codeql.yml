@@ -30,7 +30,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build pkg-config libx11-dev libegl1-dev libgles2-mesa-dev
+            ninja-build pkg-config libx11-dev libegl-dev libgles-dev
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@7f3a2f5c7f353e4b583d9e9cf0703a5d579ed997 #v4.39.7

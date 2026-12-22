@@ -31,7 +31,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build pkg-config libx11-dev libegl1-dev libgles2-mesa-dev fonts-dejavu-core
+            ninja-build pkg-config libx11-dev libegl-dev libgles-dev fonts-dejavu-core
 
       - name: Configure and build (ASan + UBSan)
         run: |
@@ -59,7 +59,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang ninja-build pkg-config libgles2-mesa-dev
+            clang ninja-build pkg-config libgles-dev
 
       - name: Configure and build libgraft.so
         env:

@@ -177,8 +177,9 @@ bool gf_floating_bubble(gf_context* ctx, const char* id, float* x, float* y, flo
   if (rgt_open < left_open) {
     rgt_open = left_open;
   }
-  float left_tuck = sa.x - sz * 0.58f;
-  float rgt_tuck  = sa.x + sa.w - sz * 0.42f;
+  /* Tuck half off the physical screen edge even when safe_insets reserve cutout space. */
+  float left_tuck = -sz * 0.5f;
+  float rgt_tuck  = ctx->display_w - sz * 0.5f;
   float max_y     = sa.y + gf_maxf(0.0f, sa.h - sz);
   *y              = gf_clampf(*y, sa.y, max_y);
 
@@ -194,13 +195,16 @@ bool gf_floating_bubble(gf_context* ctx, const char* id, float* x, float* y, flo
     float target_x = ps->snapped_right ? (ps->tucked ? rgt_tuck : rgt_open) : (ps->tucked ? left_tuck : left_open);
     draw_x         = gf_anim_step_from(ctx, anim_x_id, target_x, target_x, 14.0f);
   }
-  gf_rect r = {draw_x, *y, sz, sz};
+  gf_rect r         = {draw_x, *y, sz, sz};
 
-  bool hov  = gf_pointer_hit(ctx, r);
+  bool hov          = gf_pointer_hit(ctx, r);
+  bool held_or_down = hov && ctx->ptr_down;
   if (hov) {
-    ctx->any_hovered   = true;
-    ctx->wants_capture = true;
-    if (ps) {
+    ctx->any_hovered = true;
+    if (ctx->ptr_down || ctx->ptr_pressed) {
+      ctx->wants_capture = true;
+    }
+    if (held_or_down && ps) {
       ps->idle_sec = 0.0f;
     }
   }
@@ -228,8 +232,8 @@ bool gf_floating_bubble(gf_context* ctx, const char* id, float* x, float* y, flo
       ps->tucked   = false;
     }
     if (ps->dragging && ctx->ptr_down) {
-      /* Allow sliding slightly past left/right bezel so user can tuck immediately. */
-      *x     = gf_clampf(nx, sa.x - sz * 0.62f, sa.x + sa.w - sz * 0.38f);
+      /* Allow sliding past physical left/right bezels so user can tuck immediately. */
+      *x     = gf_clampf(nx, -sz * 0.55f, ctx->display_w - sz * 0.45f);
       *y     = gf_clampf(ny, sa.y, max_y);
       draw_x = *x;
       r.x    = draw_x;
@@ -260,7 +264,7 @@ bool gf_floating_bubble(gf_context* ctx, const char* id, float* x, float* y, flo
       ps->idle_sec = 0.0f;
     }
   }
-  else if (ps && !hov && ctx->dt > 0.0f) {
+  else if (ps && !held_or_down && ctx->dt > 0.0f) {
     /* Gently auto-tuck to bezel after 1.8s idle so the target app stays unobstructed. */
     ps->idle_sec += gf_clampf(ctx->dt, 0.0f, 0.05f);
     if (ps->idle_sec >= 1.8f) {
@@ -269,7 +273,7 @@ bool gf_floating_bubble(gf_context* ctx, const char* id, float* x, float* y, flo
     }
   }
 
-  float   target_a = (ps && ps->tucked && !hov && !ps->dragging) ? 0.68f : 1.0f;
+  float   target_a = (ps && ps->tucked && !held_or_down && !ps->dragging) ? 0.68f : 1.0f;
   float   alpha_f  = gf_anim_step(ctx, anim_a_id, target_a, 12.0f);
   uint8_t alpha    = (uint8_t) (255.0f * gf_clampf(alpha_f, 0.0f, 1.0f));
   uint8_t sh_a     = (uint8_t) ((float) gf_color_a(ctx->theme.shadow) * alpha_f);
@@ -284,8 +288,9 @@ bool gf_floating_bubble(gf_context* ctx, const char* id, float* x, float* y, flo
   else {
     gf_draw_logo_alpha(&ctx->base_draw, c, sz, true, alpha);
   }
-  gf_color ring_col = (hov || ctx->active_id == bid) ? ctx->theme.accent_hover : ctx->theme.accent;
+  gf_color ring_col = (held_or_down || ctx->active_id == bid) ? ctx->theme.accent_hover : ctx->theme.accent;
   gf_draw_circle_outline(&ctx->base_draw, c, sz * 0.5f, gf_dp(ctx, 1.8f), gf_color_with_alpha(ring_col, alpha));
+  gf_record_capture_rect(ctx, r);
   return clicked;
 }
 
@@ -310,6 +315,14 @@ bool gf_begin_panel(gf_context* ctx, const char* title, float* x, float* y, floa
   float rad          = gf_dp(ctx, ctx->theme.rounding_dp);
   float bw           = gf_dp(ctx, ctx->theme.border_width_dp);
   float pad          = gf_dp(ctx, ctx->theme.pad_dp);
+
+  gf_rect sa         = gf_safe_area(ctx);
+  if (sa.w > 0.0f && w > sa.w) {
+    w = sa.w;
+  }
+  if (sa.h > 0.0f && h > sa.h) {
+    h = sa.h;
+  }
 
   gf_clamp_to_safe_area(ctx, x, y, w, h);
 
@@ -352,6 +365,7 @@ bool gf_begin_panel(gf_context* ctx, const char* title, float* x, float* y, floa
   if (ps) {
     ps->last_rect = panel_r;
   }
+  gf_record_capture_rect(ctx, panel_r);
 
   /* Shadow + body + header chrome. */
   gf_draw_soft_shadow(ctx, &ctx->base_draw, panel_r, rad, 8.0f);
@@ -470,11 +484,12 @@ bool gf_begin_scroll(gf_context* ctx, const char* id, float height_dp)
   uint32_t sid = gf_id_from_str(ctx, id ? id : "scroll");
   gf_push_id(ctx, sid);
   gf_scroll_state* st = gf_find_scroll(ctx, sid);
-  float h = height_dp > 0.0f ? gf_dp(ctx, height_dp)
-                             : gf_maxf(
-                                 gf_dp(ctx, 60.0f),
-                                 (ctx->panel_rect.y + ctx->panel_rect.h - gf_dp(ctx, ctx->theme.pad_dp)) - ctx->cursor_y
-                               );
+  float            remaining =
+    gf_maxf(0.0f, (ctx->panel_rect.y + ctx->panel_rect.h - gf_dp(ctx, ctx->theme.pad_dp)) - ctx->cursor_y);
+  float h = height_dp > 0.0f ? gf_dp(ctx, height_dp) : remaining;
+  if (ctx->scroll_top == 0 && h > remaining) {
+    h = remaining;
+  }
   gf_rect r = {ctx->content_x, ctx->cursor_y, ctx->content_w, h};
 
   bool hov  = gf_pointer_hit(ctx, r);
@@ -488,13 +503,17 @@ bool gf_begin_scroll(gf_context* ctx, const char* id, float height_dp)
     float dt = gf_clampf(ctx->dt, 0.0f, 0.05f);
     if (ctx->ptr_pressed && hov) {
       st->dragging          = false;
+      st->drag_armed        = true;
       st->vel_y             = 0.0f;
       st->drag_start_x      = ctx->ptr_pos.x;
       st->drag_start_y      = ctx->ptr_pos.y;
       st->last_drag_y       = ctx->ptr_pos.y;
       st->drag_start_offset = st->offset_y;
     }
-    if (ctx->ptr_down && hov && ctx->active_id != sid) {
+    if (!ctx->ptr_down || ctx->open_popup_id != 0u) {
+      st->drag_armed = false;
+    }
+    if (ctx->ptr_down && st->drag_armed && ctx->active_id != sid) {
       float dx     = fabsf(ctx->ptr_pos.x - st->drag_start_x);
       float dy     = fabsf(ctx->ptr_pos.y - st->drag_start_y);
       float thresh = gf_dp(ctx, 8.0f);
@@ -514,7 +533,8 @@ bool gf_begin_scroll(gf_context* ctx, const char* id, float height_dp)
         st->vel_y    = st->vel_y * 0.55f + inst_v * 0.45f;
       }
       if (ctx->ptr_released) {
-        st->dragging = false;
+        st->dragging   = false;
+        st->drag_armed = false;
       }
     }
     else if (!st->dragging && fabsf(st->vel_y) > 4.0f && dt > 0.0f) {
@@ -535,8 +555,10 @@ bool gf_begin_scroll(gf_context* ctx, const char* id, float height_dp)
     }
   }
   else if (st) {
-    st->offset_y = 0.0f;
-    st->vel_y    = 0.0f;
+    st->drag_armed = false;
+    st->dragging   = false;
+    st->offset_y   = 0.0f;
+    st->vel_y      = 0.0f;
   }
 
   gf_scroll_frame* sf = &ctx->scroll_stack[ctx->scroll_top++];

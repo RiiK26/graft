@@ -12,19 +12,20 @@
 
 #include "graft/gf_ui.h"
 
-#define GF_PI             3.14159265358979323846f
-#define GF_CLIP_STACK_MAX 32
-#define GF_ID_STACK_MAX   32
-#define GF_MAX_PANELS     16
-#define GF_MAX_SCROLLS    32
-#define GF_MAX_GROUPS     16
-#define GF_MAX_ROWS       8
-#define GF_MAX_TOASTS     4
-#define GF_MAX_ANIMS      64
-#define GF_MAX_POINTERS   8
-#define GF_MAX_CHAR_QUEUE 32
-#define GF_MAX_KEY_QUEUE  16
-#define GF_MAX_LABEL_BUF  128
+#define GF_PI                3.14159265358979323846f
+#define GF_CLIP_STACK_MAX    32
+#define GF_ID_STACK_MAX      32
+#define GF_MAX_PANELS        16
+#define GF_MAX_SCROLLS       32
+#define GF_MAX_GROUPS        16
+#define GF_MAX_ROWS          8
+#define GF_MAX_TOASTS        4
+#define GF_MAX_ANIMS         64
+#define GF_MAX_CAPTURE_RECTS 16
+#define GF_MAX_POINTERS      8
+#define GF_MAX_CHAR_QUEUE    32
+#define GF_MAX_KEY_QUEUE     16
+#define GF_MAX_LABEL_BUF     128
 
 static inline float gf_clampf(float v, float lo, float hi)
 {
@@ -151,6 +152,7 @@ typedef struct gf_scroll_state
   float    content_h;
   float    vel_y;
   bool     dragging;
+  bool     drag_armed;
   float    drag_start_x;
   float    drag_start_y;
   float    last_drag_y;
@@ -276,6 +278,10 @@ struct gf_context
   bool          wants_keyboard;
   bool          consumed_press;
   bool          any_hovered;
+  gf_rect       capture_rects[GF_MAX_CAPTURE_RECTS];
+  int           capture_rect_count;
+  gf_rect       prev_capture_rects[GF_MAX_CAPTURE_RECTS];
+  int           prev_capture_rect_count;
 
   /* Persistent panel/scroll/anim tables */
   gf_panel_state  panels[GF_MAX_PANELS];
@@ -312,6 +318,13 @@ uint32_t gf_id_from_u32(const gf_context* ctx, uint32_t v);
 static inline float gf_dp(const gf_context* ctx, float dp) { return dp * ctx->dpi_scale; }
 static inline float gf_sp(const gf_context* ctx, float sp) { return sp * ctx->dpi_scale; }
 static inline float gf_font_px(const gf_context* ctx) { return gf_sp(ctx, ctx->theme.font_size_sp); }
+
+static inline void gf_record_capture_rect(gf_context* ctx, gf_rect r)
+{
+  if (ctx && ctx->capture_rect_count < GF_MAX_CAPTURE_RECTS) {
+    ctx->capture_rects[ctx->capture_rect_count++] = r;
+  }
+}
 
 gf_rect gf_layout_next_rect(gf_context* ctx, float height_px);
 void    gf_layout_advance(gf_context* ctx, gf_rect r);

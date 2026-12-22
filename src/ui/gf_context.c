@@ -254,6 +254,7 @@ void gf_input_pointer(gf_context* ctx, int32_t pointer_id, float x, float y, boo
     ctx->ptr_pos.x      = x;
     ctx->ptr_pos.y      = y;
     ctx->ptr_pressed    = true;
+    ctx->ptr_released   = false;
     ctx->ptr_down       = true;
   }
   else if (ctx->primary_ptr_id == pointer_id) {
@@ -309,7 +310,20 @@ bool gf_ui_wants_capture(const gf_context* ctx)
   if (!ctx) {
     return false;
   }
-  return ctx->wants_capture || ctx->prev_wants_capture || ctx->active_id != 0u || ctx->open_popup_id != 0u;
+  if (ctx->active_id != 0u || ctx->open_popup_id != 0u) {
+    return true;
+  }
+  /* On a fresh touch-down (no prior hover on Android), hit-test last frame's interactive rects
+     immediately so ACTION_DOWN inside a panel/bubble is captured and taps outside pass through. */
+  if (ctx->ptr_pressed && !ctx->in_frame) {
+    for (int i = 0; i < ctx->prev_capture_rect_count; ++i) {
+      if (gf_rect_contains(ctx->prev_capture_rects[i], ctx->ptr_pos.x, ctx->ptr_pos.y)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return ctx->wants_capture || ctx->prev_wants_capture;
 }
 
 bool gf_ui_wants_keyboard(const gf_context* ctx) { return ctx ? ctx->wants_keyboard : false; }
@@ -381,6 +395,7 @@ const gf_draw_list* gf_begin_frame(gf_context* ctx, float dt_sec)
   ctx->consumed_press       = false;
   ctx->prev_wants_capture   = ctx->wants_capture;
   ctx->wants_capture        = false;
+  ctx->capture_rect_count   = 0;
   ctx->wants_keyboard       = (ctx->focus_id != 0u);
 
   /* Advance toast timers. */
@@ -453,6 +468,11 @@ const gf_draw_list* gf_end_frame(gf_context* ctx)
 
   gf_draw_merge(&ctx->base_draw, &ctx->fg_draw);
   gf_arena_restore(&ctx->arena, ctx->frame_mark);
+
+  ctx->prev_capture_rect_count = ctx->capture_rect_count;
+  for (int i = 0; i < ctx->capture_rect_count; ++i) {
+    ctx->prev_capture_rects[i] = ctx->capture_rects[i];
+  }
 
   ctx->ptr_prev              = ctx->ptr_pos;
   ctx->ptr_pressed           = false;

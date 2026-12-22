@@ -18,11 +18,8 @@
 static uint8_t* load_font_for_ui(size_t* out_sz)
 {
   const char* paths[] = {
-    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-    "/usr/share/fonts/TTF/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    NULL
+    "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", NULL
   };
   for (int i = 0; paths[i]; ++i) {
     FILE* f = fopen(paths[i], "rb");
@@ -204,7 +201,121 @@ static int test_ui_interactions_and_zero_drift(void)
   gf_end_frame(ctx);
   GF_CHECK(bx < 0.0f);
 
-  /* 9. Dynamic rotation + DPI change keeps arena flat (zero drift). */
+  /* Tap wake at left bezel, leave lifted pointer inside rect -> must auto-tuck again after 1.8s idle. */
+  gf_input_pointer(ctx, 0, bx + 32.0f, by + 24.0f, true);
+  gf_begin_frame(ctx, 0.016f);
+  gf_floating_bubble(ctx, "g", &bx, &by, 48.0f, NULL);
+  gf_end_frame(ctx);
+  gf_input_pointer(ctx, 0, bx + 32.0f, by + 24.0f, false);
+  gf_begin_frame(ctx, 0.016f);
+  bubble_hit = gf_floating_bubble(ctx, "g", &bx, &by, 48.0f, NULL);
+  gf_end_frame(ctx);
+  GF_CHECK(bubble_hit);
+  for (int i = 0; i < 45; ++i) {
+    gf_begin_frame(ctx, 0.05f);
+    gf_floating_bubble(ctx, "g", &bx, &by, 48.0f, NULL);
+    gf_end_frame(ctx);
+  }
+  GF_CHECK(bx < 0.0f);
+
+  /* With horizontal safe inset (cutout), tuck must still hide half off the physical screen edge. */
+  gf_insets cutout_insets = {24.0f, 0.0f, 0.0f, 93.0f};
+  gf_set_display(ctx, 400.0f, 800.0f, 1.0f, cutout_insets);
+  float cbx = 100.0f, cby = 120.0f;
+  for (int i = 0; i < 45; ++i) {
+    gf_begin_frame(ctx, 0.05f);
+    gf_floating_bubble(ctx, "g_cutout", &cbx, &cby, 48.0f, NULL);
+    gf_end_frame(ctx);
+  }
+  GF_CHECK(cbx == -24.0f);
+  gf_set_display(ctx, 400.0f, 800.0f, 1.0f, cfg.safe_insets);
+
+  /* 9. Oversized panel is clamped to safe area height/width. */
+  gf_set_visible(ctx, true);
+  float tall_x = 10.0f, tall_y = 200.0f;
+  gf_begin_frame(ctx, 0.016f);
+  bool tall_open = gf_begin_panel(ctx, "tall panel", &tall_x, &tall_y, 900.0f, 1200.0f);
+  GF_CHECK(tall_open);
+  gf_end_panel(ctx);
+  gf_end_frame(ctx);
+  GF_CHECK(tall_x == 0.0f);
+  GF_CHECK(tall_y == 24.0f);
+
+  /* 10. Immediate touch-down capture (no prior hover frame needed, Android style). */
+  run_demo_frame(ctx, &st, 0.016f);
+  gf_input_pointer(ctx, 0, st.px + 10.0f, st.py + 10.0f, true);
+  GF_CHECK(gf_ui_wants_capture(ctx));
+  gf_input_pointer(ctx, 0, st.px + 10.0f, st.py + 10.0f, false);
+  run_demo_frame(ctx, &st, 0.016f);
+
+  /* Game->GUI switch: uncaptured press+release followed immediately by GUI press must capture & register. */
+  gf_input_pointer(ctx, 0, 5.0f, 5.0f, true);
+  GF_CHECK(!gf_ui_wants_capture(ctx));
+  gf_input_pointer(ctx, 0, 5.0f, 5.0f, false);
+  gf_input_pointer(ctx, 0, st.px + 10.0f, st.py + 10.0f, true);
+  GF_CHECK(gf_ui_wants_capture(ctx));
+  gf_input_pointer(ctx, 0, st.px + 10.0f, st.py + 10.0f, false);
+  run_demo_frame(ctx, &st, 0.016f);
+  gf_input_pointer(ctx, 0, 390.0f, 770.0f, true);
+  GF_CHECK(!gf_ui_wants_capture(ctx));
+  gf_input_pointer(ctx, 0, 390.0f, 770.0f, false);
+  run_demo_frame(ctx, &st, 0.016f);
+
+  /* 11. Scroll region clamps to remaining panel height and stays armed when drag leaves rect. */
+  float sc_x = 20.0f, sc_y = 40.0f;
+  for (int i = 0; i < 2; ++i) {
+    gf_begin_frame(ctx, 0.016f);
+    if (gf_begin_panel(ctx, "scroll panel", &sc_x, &sc_y, 260.0f, 160.0f)) {
+      if (gf_begin_scroll(ctx, "list", 400.0f)) {
+        for (int j = 0; j < 12; ++j) {
+          gf_label(ctx, "Row");
+        }
+        gf_end_scroll(ctx);
+      }
+      gf_end_panel(ctx);
+    }
+    gf_end_frame(ctx);
+  }
+  /* Press inside scroll area, then drag past the right/top edge — should still scroll cleanly. */
+  gf_input_pointer(ctx, 0, sc_x + 40.0f, sc_y + 100.0f, true);
+  gf_begin_frame(ctx, 0.016f);
+  if (gf_begin_panel(ctx, "scroll panel", &sc_x, &sc_y, 260.0f, 160.0f)) {
+    if (gf_begin_scroll(ctx, "list", 0.0f)) {
+      for (int j = 0; j < 12; ++j) {
+        gf_label(ctx, "Row");
+      }
+      gf_end_scroll(ctx);
+    }
+    gf_end_panel(ctx);
+  }
+  gf_end_frame(ctx);
+  gf_input_pointer(ctx, 0, sc_x + 50.0f, sc_y - 30.0f, true);
+  gf_begin_frame(ctx, 0.016f);
+  if (gf_begin_panel(ctx, "scroll panel", &sc_x, &sc_y, 260.0f, 160.0f)) {
+    if (gf_begin_scroll(ctx, "list", 0.0f)) {
+      for (int j = 0; j < 12; ++j) {
+        gf_label(ctx, "Row");
+      }
+      gf_end_scroll(ctx);
+    }
+    gf_end_panel(ctx);
+  }
+  gf_end_frame(ctx);
+  GF_CHECK(gf_ui_wants_capture(ctx));
+  gf_input_pointer(ctx, 0, sc_x + 50.0f, sc_y - 30.0f, false);
+  gf_begin_frame(ctx, 0.016f);
+  if (gf_begin_panel(ctx, "scroll panel", &sc_x, &sc_y, 260.0f, 160.0f)) {
+    if (gf_begin_scroll(ctx, "list", 0.0f)) {
+      for (int j = 0; j < 12; ++j) {
+        gf_label(ctx, "Row");
+      }
+      gf_end_scroll(ctx);
+    }
+    gf_end_panel(ctx);
+  }
+  gf_end_frame(ctx);
+
+  /* 12. Dynamic rotation + DPI change keeps arena flat (zero drift). */
   gf_insets rot_insets = {0.0f, 24.0f, 16.0f, 24.0f};
   gf_set_display(ctx, 800.0f, 400.0f, 1.25f, rot_insets);
   GF_CHECK(gf_get_arena(ctx)->used == base_used);
